@@ -13,6 +13,7 @@ import type {
   CuisineStyle,
   DeliveryZone,
   DietPreference,
+  DynamicPricingConfig,
   MacroCalcResult,
   PlanTier,
   Referral,
@@ -22,6 +23,7 @@ import type {
 interface PlanBuilderCheckoutProps {
   referrals: Referral[];
   selectedTier: PlanTier;
+  pricingConfig?: DynamicPricingConfig;
   onSelectTier: (tier: PlanTier) => void;
   initialMode?: 'single' | 'couple';
   onCreateSubscription: (sub: Subscription, promoCode?: string) => void;
@@ -31,6 +33,7 @@ interface PlanBuilderCheckoutProps {
 export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
   referrals,
   selectedTier,
+  pricingConfig,
   onSelectTier,
   initialMode = 'single',
   onCreateSubscription,
@@ -39,6 +42,19 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
   const [planMode, setPlanMode] = useState<'single' | 'couple'>(initialMode);
   const [billing, setBilling] = useState<BillingCycle>('monthly');
   const [coupleCombo, setCoupleCombo] = useState<CoupleCombo>('CUT_LEAN');
+
+  const cycleDays = pricingConfig?.cycleDays || 26;
+  const getTierPrice = (tier: PlanTier, cycle: BillingCycle) => {
+    if (!pricingConfig) return PLAN_PRICING[tier][cycle];
+    const key = `${tier.toLowerCase()}${cycle[0].toUpperCase()}${cycle.slice(1)}` as keyof DynamicPricingConfig;
+    return Number(pricingConfig[key] ?? PLAN_PRICING[tier][cycle]);
+  };
+  const getCouplePrice = (combo: CoupleCombo) => {
+    if (!pricingConfig) return COUPLE_PLANS[combo].monthly;
+    if (combo === 'CUT_CUT') return pricingConfig.coupleCutCut;
+    if (combo === 'CUT_LEAN') return pricingConfig.coupleCutLean;
+    return pricingConfig.coupleLeanBulk;
+  };
 
   // Individual prefs
   const [diet, setDiet] = useState<DietPreference>('chicken_egg');
@@ -122,8 +138,8 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
 
   const basePrice =
     planMode === 'couple'
-      ? COUPLE_PLANS[coupleCombo].monthly
-      : PLAN_PRICING[selectedTier][billing];
+      ? getCouplePrice(coupleCombo)
+      : getTierPrice(selectedTier, billing);
 
   const discountAmount = appliedReferral
     ? planMode === 'single' && billing === 'intro'
@@ -164,8 +180,8 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
       billing_cycle: planMode === 'couple' ? 'monthly' : billing,
       monthly_value:
         planMode === 'couple'
-          ? COUPLE_PLANS[coupleCombo].monthly
-          : PLAN_PRICING[selectedTier].monthly,
+          ? getCouplePrice(coupleCombo)
+          : getTierPrice(selectedTier, 'monthly'),
       is_paused_tomorrow: false,
       referral_code_used: appliedReferral?.code,
       gym_partner_id: appliedReferral?.gym_partner_id,
@@ -404,7 +420,7 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
                     billing === cycle ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {cycle === 'intro' ? 'Intro Day' : cycle === 'weekly' ? 'Weekly (6d)' : 'Monthly (26d)'}
+                  {cycle === 'intro' ? 'Intro Day' : cycle === 'weekly' ? 'Weekly (6d)' : `Monthly (${cycleDays}d)`}
                 </button>
               ))}
             </div>
@@ -446,14 +462,14 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
                   <div className={`mt-4 pt-4 border-t text-xs font-mono-tabular space-y-1 ${active ? 'border-slate-700 text-slate-200' : 'border-slate-100 text-slate-700'}`}>
                     <div className="flex justify-between"><span>Calories</span><span>{plan.kcalRange}</span></div>
                     <div className="flex justify-between"><span>Protein</span><span className={active ? 'text-emerald-400 font-bold' : 'text-emerald-700 font-bold'}>{plan.proteinRange}</span></div>
-                    <div className="flex justify-between"><span>Per day</span><span>{formatINR(plan.perDay)}/day</span></div>
+                    <div className="flex justify-between"><span>Per day</span><span>{formatINR(Math.round(getTierPrice(tier, 'monthly') / cycleDays))}/day</span></div>
                   </div>
                   <div className="mt-4 flex items-baseline justify-between">
                     <span className="font-mono-tabular text-2xl font-bold">
-                      {formatINR(plan[billing])}
+                      {formatINR(getTierPrice(tier, billing))}
                     </span>
                     <span className={`text-xs ${active ? 'text-slate-400' : 'text-slate-500'}`}>
-                      {billing === 'intro' ? '1 day trial' : billing === 'weekly' ? '6 days' : '26 days'}
+                      {billing === 'intro' ? '1 day trial' : billing === 'weekly' ? '6 days' : `${cycleDays} days`}
                     </span>
                   </div>
                 </button>
@@ -467,6 +483,9 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
               {(['CUT_CUT', 'CUT_LEAN', 'LEAN_BULK'] as CoupleCombo[]).map((comboKey) => {
                 const c = COUPLE_PLANS[comboKey];
                 const active = coupleCombo === comboKey;
+                const liveCouplePrice = getCouplePrice(comboKey);
+                const liveSeparate = getTierPrice(c.partnerA, 'monthly') + getTierPrice(c.partnerB, 'monthly');
+                const liveSavings = Math.max(0, liveSeparate - liveCouplePrice);
                 return (
                   <button
                     key={comboKey}
@@ -490,11 +509,11 @@ export const PlanBuilderCheckout: React.FC<PlanBuilderCheckoutProps> = ({
                     </div>
                     <h3 className="mt-1 font-display text-3xl font-bold">{c.label}</h3>
                     <p className={`mt-2 text-xs font-mono-tabular ${active ? 'text-slate-300' : 'text-slate-500'}`}>
-                      Save {formatINR(c.savings)}/mo vs separate ({formatINR(c.separateMonthly)})
+                      Save {formatINR(liveSavings)}/mo vs separate ({formatINR(liveSeparate)})
                     </p>
                     <div className="mt-4 pt-4 border-t border-slate-700/30 flex items-baseline justify-between">
-                      <span className="font-mono-tabular text-2xl font-bold">{formatINR(c.monthly)}</span>
-                      <span className={`text-xs ${active ? 'text-slate-400' : 'text-slate-500'}`}>/month (26d)</span>
+                      <span className="font-mono-tabular text-2xl font-bold">{formatINR(liveCouplePrice)}</span>
+                      <span className={`text-xs ${active ? 'text-slate-400' : 'text-slate-500'}`}>/month ({cycleDays}d)</span>
                     </div>
                   </button>
                 );

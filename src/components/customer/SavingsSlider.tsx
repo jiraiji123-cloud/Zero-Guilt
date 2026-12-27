@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
 import { formatINR, IMAGE_ASSETS, PLAN_PRICING } from '../../data/seedData';
-import type { PlanTier } from '../../types/schema';
+import type { DynamicPricingConfig, PlanTier } from '../../types/schema';
 
 interface SavingsSliderProps {
   selectedTier: PlanTier;
+  pricingConfig?: DynamicPricingConfig;
   onStartOnboarding: () => void;
   onExploreMenu: () => void;
   onOpenCoupleBuilder: () => void;
@@ -12,13 +13,26 @@ interface SavingsSliderProps {
 
 export const SavingsSlider: React.FC<SavingsSliderProps> = ({
   selectedTier,
+  pricingConfig,
   onStartOnboarding,
   onExploreMenu,
   onOpenCoupleBuilder,
 }) => {
   const [swiggySpend, setSwiggySpend] = useState(19500);
   const [cookSpend, setCookSpend] = useState(13500);
-  const zeroGuiltCost = PLAN_PRICING[selectedTier].monthly;
+  const zeroGuiltCost = pricingConfig
+    ? selectedTier === 'CUT'
+      ? pricingConfig.cutMonthly
+      : selectedTier === 'LEAN'
+        ? pricingConfig.leanMonthly
+        : pricingConfig.bulkMonthly
+    : PLAN_PRICING[selectedTier].monthly;
+  const startingMonthly = pricingConfig ? pricingConfig.cutMonthly : PLAN_PRICING.CUT.monthly;
+  const cycleDays = pricingConfig ? pricingConfig.cycleDays : 26;
+  const cutoffTime = pricingConfig ? pricingConfig.cutoffTime.replace(' IST', '') : '7:00 PM';
+  const coupleCutLeanSavings = pricingConfig
+    ? Math.max(0, pricingConfig.cutMonthly + pricingConfig.leanMonthly - pricingConfig.coupleCutLean)
+    : 1460;
   const maxBaseline = Math.max(swiggySpend, cookSpend);
   const monthlySavingsSwiggy = swiggySpend - zeroGuiltCost;
   const annualSavings = Math.max(0, monthlySavingsSwiggy * 12);
@@ -39,7 +53,7 @@ export const SavingsSlider: React.FC<SavingsSliderProps> = ({
               </h1>
               <p className="max-w-lg text-sm sm:text-base text-slate-300 leading-relaxed">
                 Four fresh, macro-weighed Indian meals delivered daily in an insulated bag from{' '}
-                <span className="font-mono-tabular font-semibold text-white">₹10,920/mo</span> (26 days). Cheaper than ordering on Swiggy/Zomato or hiring a cook plus groceries.
+                <span className="font-mono-tabular font-semibold text-white">{formatINR(startingMonthly)}/mo</span> ({cycleDays} days). Cheaper than ordering on Swiggy/Zomato or hiring a cook plus groceries.
               </p>
             </div>
 
@@ -82,8 +96,8 @@ export const SavingsSlider: React.FC<SavingsSliderProps> = ({
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden rounded-2xl bg-slate-200 border border-slate-200">
         <div className="bg-white p-5">
           <p className="text-xs text-slate-500">Starting monthly</p>
-          <p className="mt-1 font-mono-tabular text-2xl font-bold text-slate-900">₹10,920</p>
-          <p className="mt-0.5 text-xs text-slate-500">₹420/day · 26 days</p>
+          <p className="mt-1 font-mono-tabular text-2xl font-bold text-slate-900">{formatINR(startingMonthly)}</p>
+          <p className="mt-0.5 text-xs text-slate-500">{formatINR(Math.round(startingMonthly / cycleDays))}/day · {cycleDays} days</p>
         </div>
         <div className="bg-white p-5">
           <p className="text-xs text-slate-500">Daily meals</p>
@@ -92,12 +106,12 @@ export const SavingsSlider: React.FC<SavingsSliderProps> = ({
         </div>
         <div className="bg-white p-5">
           <p className="text-xs text-slate-500">Daily cutoff</p>
-          <p className="mt-1 font-mono-tabular text-2xl font-bold text-slate-900">7:00 PM</p>
+          <p className="mt-1 font-mono-tabular text-2xl font-bold text-slate-900">{cutoffTime}</p>
           <p className="mt-0.5 text-xs text-slate-500">1-tap skip for tomorrow</p>
         </div>
         <div className="bg-white p-5">
           <p className="text-xs text-slate-500">Couple bag savings</p>
-          <p className="mt-1 font-mono-tabular text-2xl font-bold text-emerald-700">₹1,700/mo</p>
+          <p className="mt-1 font-mono-tabular text-2xl font-bold text-emerald-700">{formatINR(coupleCutLeanSavings)}/mo</p>
           <p className="mt-0.5 text-xs text-slate-500">2 goals, 1 cooler bag</p>
         </div>
       </section>

@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated customer profile and delivery preferences (PII strictly owner/admin only).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 24 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "zone": { "type": "string", "enum": ["Sushma Joynest", "VIP Road", "Aerocity", "Baltana"] },
+        "building": { "type": "string", "maxLength": 140 },
+        "selectedTier": { "type": "string", "enum": ["CUT", "LEAN", "BULK"] },
+        "deliveryInstructions": { "type": "string", "maxLength": 240 },
+        "allergyNotes": { "type": "string", "maxLength": 240 },
+        "morningDropAlerts": { "type": "boolean" },
+        "cutoff7pmReminder": { "type": "boolean" },
+        "coolerBagReminder": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "selectedTier", "createdAt", "updatedAt"]
+    },
+    "MacroLog": {
+      "title": "MacroLog",
+      "description": "Individual outside meal macro log under a user's private subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dishName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "portionEstimate": { "type": "string", "maxLength": 120 },
+        "calories": { "type": "number" },
+        "protein": { "type": "number" },
+        "carbs": { "type": "number" },
+        "fat": { "type": "number" },
+        "confidence": { "type": "string", "maxLength": 24 },
+        "guiltVerdict": { "type": "string", "maxLength": 240 },
+        "loggedAtLabel": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dishName", "calories", "protein", "carbs", "fat", "createdAt"]
+    },
+    "MealVoteRecord": {
+      "title": "MealVoteRecord",
+      "description": "Customer rating for a rotating menu dish.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mealId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vote": { "type": "string", "enum": ["re_request", "okay", "skip"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "mealId", "vote", "updatedAt"]
+    },
+    "OwnerAiSettings": {
+      "title": "OwnerAiSettings",
+      "description": "Owner-only AI configuration, model choice, feature toggles, and API fee parameters.",
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "enum": ["gemini-helium", "gemini-4-neon", "gemini-3.5-flash-lite"] },
+        "thinkingLevel": { "type": "string", "enum": ["minimal", "low", "medium", "high"] },
+        "aiEnabled": { "type": "boolean" },
+        "macroCalcEnabled": { "type": "boolean" },
+        "photoLogEnabled": { "type": "boolean" },
+        "feePerMacroCalcInr": { "type": "number" },
+        "feePerPhotoLogInr": { "type": "number" },
+        "monthlyBudgetInr": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["model", "thinkingLevel", "aiEnabled", "macroCalcEnabled", "photoLogEnabled", "feePerMacroCalcInr", "feePerPhotoLogInr", "monthlyBudgetInr", "updatedAt"]
+    },
+    "PublicPricingConfig": {
+      "title": "PublicPricingConfig",
+      "description": "Published subscription pricing and cutoff parameters controlled by the Owner.",
+      "type": "object",
+      "properties": {
+        "cutMonthly": { "type": "number" },
+        "leanMonthly": { "type": "number" },
+        "bulkMonthly": { "type": "number" },
+        "coupleCutCut": { "type": "number" },
+        "coupleCutLean": { "type": "number" },
+        "coupleLeanBulk": { "type": "number" },
+        "cutoffTime": { "type": "string", "maxLength": 20 },
+        "cycleDays": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cutMonthly", "leanMonthly", "bulkMonthly", "cutoffTime", "cycleDays", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Kitchen ingredient and packaging inventory tracked by Cooks & Owner.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Protein", "Grains & Dal", "Oils & Spices", "Packaging"] },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 20 },
+        "minThreshold": { "type": "number" },
+        "supplier": { "type": "string", "maxLength": 80 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "quantity", "unit", "minThreshold", "updatedAt"]
+    },
+    "KitchenIssue": {
+      "title": "KitchenIssue",
+      "description": "Cook shift issue log entry for quality, equipment, or supplier tracking.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "station": { "type": "string", "enum": ["Boil & Grill", "Tadka & Curry", "Salad & Packing", "Equipment", "Supply"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High"] },
+        "status": { "type": "string", "enum": ["Open", "In Progress", "Resolved"] },
+        "reportedBy": { "type": "string", "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "station", "severity", "status", "reportedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user profile with strict owner/admin PII isolation."
+    },
+    "/users/{userId}/macro_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MacroLog" },
+      "description": "User's private AI meal photo macro logs."
+    },
+    "/users/{userId}/meal_votes/{voteId}": {
+      "schema": { "$ref": "#/entities/MealVoteRecord" },
+      "description": "User's meal preference ratings."
+    },
+    "/owner_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/OwnerAiSettings" },
+      "description": "Admin-only AI model, toggle, and API fee configuration."
+    },
+    "/public_config/{configId}": {
+      "schema": { "$ref": "#/entities/PublicPricingConfig" },
+      "description": "Published pricing parameters readable by clients and writable only by owner/admin."
+    },
+    "/kitchen_inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Kitchen ingredient and packaging stock managed by owner/cooks."
+    },
+    "/kitchen_issues/{issueId}": {
+      "schema": { "$ref": "#/entities/KitchenIssue" },
+      "description": "Kitchen prep and equipment issue tracker managed by owner/cooks."
+    }
+  }
+}

@@ -451,7 +451,7 @@ export const ProfileMembershipView: React.FC<ProfileMembershipViewProps> = ({
                 onClick={onOpenOperatorPortal}
                 className="text-[11px] font-medium text-slate-500 hover:text-slate-900 underline cursor-pointer"
               >
-                Gym Partner or Kitchen Operator? Open Operator Portal
+                Staff or Owner? Open Owner Console
               </button>
             </div>
           </section>

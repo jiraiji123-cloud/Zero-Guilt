@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowLeft,
   Camera,
   ChefHat,
-  Dumbbell,
+  Flame,
   Home,
   SlidersHorizontal,
   User as UserIcon,
@@ -17,9 +18,20 @@ import {
   SEED_REFERRALS,
   SEED_SUBSCRIPTIONS,
 } from './data/seedData';
+import {
+  DEFAULT_PRICING_CONFIG,
+  SEED_INVENTORY,
+  SEED_KITCHEN_ISSUES,
+  SEED_SOP_STEPS,
+} from './data/opsSeedData';
 import type {
   AuthProfile,
+  CookSopStep,
   DeliveryZone,
+  DynamicPricingConfig,
+  InventoryItem,
+  IssueStatus,
+  KitchenIssue,
   Meal,
   MealVote,
   MealVoteValue,
@@ -28,6 +40,28 @@ import type {
   Subscription,
   UserPreferences,
 } from './types/schema';
+import {
+  auth,
+  createKitchenIssueInFirestore,
+  deleteKitchenIssueInFirestore,
+  deleteMacroLogFromFirestore,
+  deleteUserAccountAndFirestoreData,
+  isCurrentUserAdmin,
+  loadKitchenInventoryFromFirestore,
+  loadKitchenIssuesFromFirestore,
+  loadMacroLogsFromFirestore,
+  loadPublicPricingFromFirestore,
+  loadUserProfileFromFirestore,
+  OWNER_ADMIN_EMAIL,
+  saveInventoryItemToFirestore,
+  saveMacroLogToFirestore,
+  saveMealVoteToFirestore,
+  savePublicPricingToFirestore,
+  saveUserProfilePatch,
+  signOutFirebase,
+  testFirestoreConnection,
+  updateKitchenIssueStatusInFirestore,
+} from './lib/firebase';
 import { ZeroGuiltLogo } from './components/ZeroGuiltLogo';
 import { SavingsSlider } from './components/customer/SavingsSlider';
 import { PlanBuilderCheckout } from './components/customer/PlanBuilderCheckout';
@@ -36,15 +70,14 @@ import { MealPhotoLogger } from './components/customer/MealPhotoLogger';
 import { ProfileMembershipView } from './components/customer/ProfileMembershipView';
 import { GoogleSignInModal } from './components/auth/GoogleSignInModal';
 import { LegalPrivacyModal, type LegalTab } from './components/legal/LegalPrivacyModal';
-import { GymPartnerDashboard } from './components/partner/GymPartnerDashboard';
-import { KitchenAdminDashboard } from './components/admin/KitchenAdminDashboard';
+import { OwnerConsole } from './components/owner/OwnerConsole';
+import { CooksWorkspace } from './components/cooks/CooksWorkspace';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAHelpers';
 
-type AppSurface = 'customer' | 'operator';
-type OperatorTab = 'gym_partner' | 'admin';
+type AppSurface = 'customer' | 'owner' | 'cooks';
 type CustomerTab = 'home' | 'menu' | 'plans' | 'logger' | 'profile';
 
-const STORAGE_KEY = 'zero_guilt_state_v2';
+const STORAGE_KEY = 'zero_guilt_state_v3';
 const DEFAULT_USER_ID = 'u_demo';
 
 const DEFAULT_PREFERENCES: UserPreferences = {
@@ -69,14 +102,18 @@ export default function App() {
   const saved = loadSavedState();
 
   const [surface, setSurface] = useState<AppSurface>('customer');
-  const [operatorTab, setOperatorTab] = useState<OperatorTab>('gym_partner');
   const [customerTab, setCustomerTab] = useState<CustomerTab>('home');
   const [planBuilderInitialMode, setPlanBuilderInitialMode] = useState<'single' | 'couple'>('single');
   const [selectedTier, setSelectedTier] = useState<PlanTier>(saved?.selectedTier || 'LEAN');
 
-  const [authProfile, setAuthProfile] = useState<AuthProfile | null>(saved?.authProfile || null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authProfile, setAuthProfile] = useState<AuthProfile | null>(null);
+  const [isAdminCloud, setIsAdminCloud] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(
     saved?.preferences || DEFAULT_PREFERENCES
+  );
+  const [pricingConfig, setPricingConfig] = useState<DynamicPricingConfig>(
+    saved?.pricingConfig || DEFAULT_PRICING_CONFIG
   );
   const [subscriptions, setSubscriptions] = useState<Subscription[]>(
     saved?.subscriptions || SEED_SUBSCRIPTIONS
@@ -85,6 +122,13 @@ export default function App() {
   const [votes, setVotes] = useState<MealVote[]>(saved?.votes || SEED_MEAL_VOTES);
   const [outsideLogs, setOutsideLogs] = useState<OutsideMacroLog[]>(
     saved?.outsideLogs || SEED_OUTSIDE_LOGS
+  );
+  const [inventory, setInventory] = useState<InventoryItem[]>(
+    saved?.inventory || SEED_INVENTORY
+  );
+  const [sops, setSops] = useState<CookSopStep[]>(saved?.sops || SEED_SOP_STEPS);
+  const [issues, setIssues] = useState<KitchenIssue[]>(
+    saved?.issues || SEED_KITCHEN_ISSUES
   );
   const [referrals] = useState(SEED_REFERRALS);
   const [partners] = useState(SEED_GYM_PARTNERS);
@@ -95,30 +139,104 @@ export default function App() {
     tab: 'privacy',
   });
 
-  // Persist locally (structured cleanly for drop-in Supabase tables later)
+  // Startup Firestore connectivity check + load public pricing for all visitors
+  useEffect(() => {
+    testFirestoreConnection();
+    loadPublicPricingFromFirestore()
+      .then((remote) => {
+        if (remote) {
+          setPricingConfig((prev) => ({
+            ...prev,
+            ...remote,
+          }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Firebase Auth Readiness Gate + Profile, Logs & Admin Ops sync
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        const adminOk =
+          Boolean(user.emailVerified) &&
+          user.email?.toLowerCase() === OWNER_ADMIN_EMAIL.toLowerCase();
+        setIsAdminCloud(adminOk);
+
+        setAuthProfile({
+          id: user.uid,
+          name: user.displayName || user.email?.split('@')[0] || 'Zero Guilt Member',
+          email: user.email || '',
+          phone: user.phoneNumber || '',
+          picture: user.photoURL || undefined,
+          provider: 'google',
+          signed_in_at: new Date().toISOString(),
+          accepted_privacy_version: '2026-12',
+        });
+
+        try {
+          const remoteProfile = await loadUserProfileFromFirestore(user.uid);
+          if (remoteProfile?.selectedTier) setSelectedTier(remoteProfile.selectedTier);
+          if (remoteProfile?.preferences) {
+            setPreferences((prev) => ({ ...prev, ...remoteProfile.preferences }));
+          }
+          const remoteLogs = await loadMacroLogsFromFirestore(user.uid);
+          if (remoteLogs.length > 0) setOutsideLogs(remoteLogs);
+
+          if (adminOk) {
+            const [remoteInv, remoteIssues] = await Promise.all([
+              loadKitchenInventoryFromFirestore(),
+              loadKitchenIssuesFromFirestore(),
+            ]);
+            if (remoteInv.length > 0) setInventory(remoteInv);
+            if (remoteIssues.length > 0) setIssues(remoteIssues);
+          }
+        } catch (err) {
+          console.warn('Could not sync remote profile on boot:', err);
+        }
+      } else {
+        setAuthProfile(null);
+        setIsAdminCloud(false);
+      }
+      setAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Persist locally for offline PWA & guest experience
   useEffect(() => {
     try {
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
           selectedTier,
-          authProfile,
           preferences,
+          pricingConfig,
           subscriptions,
           meals,
           votes,
           outsideLogs,
+          inventory,
+          sops,
+          issues,
         })
       );
     } catch {
-      // Ignore storage quota errors
+      // Ignore quota errors
     }
-  }, [selectedTier, authProfile, preferences, subscriptions, meals, votes, outsideLogs]);
+  }, [selectedTier, preferences, pricingConfig, subscriptions, meals, votes, outsideLogs, inventory, sops, issues]);
 
   const activeUserId = authProfile?.id || DEFAULT_USER_ID;
   const demoCustomerSub =
     subscriptions.find((s) => s.user_id === activeUserId || s.user_id === DEFAULT_USER_ID) ||
     subscriptions[0];
+
+  const handleSelectTier = (tier: PlanTier) => {
+    setSelectedTier(tier);
+    if (authReady && authProfile?.id && auth.currentUser) {
+      saveUserProfilePatch(authProfile.id, { selectedTier: tier }).catch(() => {});
+    }
+  };
 
   const handleTogglePauseTomorrow = () => {
     if (!demoCustomerSub) return;
@@ -140,8 +258,21 @@ export default function App() {
     setSubscriptions((prev) =>
       prev.map((s) => (s.id === subId ? { ...s, zone, building, phone } : s))
     );
-    if (authProfile) {
-      setAuthProfile({ ...authProfile, phone });
+    if (authReady && authProfile?.id && auth.currentUser) {
+      saveUserProfilePatch(authProfile.id, { zone, building, phone }).catch(() => {});
+    }
+  };
+
+  const handleUpdatePreferences = (next: UserPreferences) => {
+    setPreferences(next);
+    if (authReady && authProfile?.id && auth.currentUser) {
+      saveUserProfilePatch(authProfile.id, {
+        morningDropAlerts: next.morning_drop_alerts,
+        cutoff7pmReminder: next.cutoff_7pm_reminder,
+        coolerBagReminder: next.cooler_bag_reminder,
+        allergyNotes: next.allergy_notes,
+        deliveryInstructions: next.delivery_instructions,
+      }).catch(() => {});
     }
   };
 
@@ -162,11 +293,18 @@ export default function App() {
         },
       ];
     });
+    if (authReady && authProfile?.id && auth.currentUser) {
+      saveMealVoteToFirestore(authProfile.id, mealId, voteValue).catch(() => {});
+    }
   };
 
   const handleCreateSubscription = (newSub: Subscription) => {
     const ownedSub: Subscription = authProfile
-      ? { ...newSub, user_id: authProfile.id, customer_name: newSub.is_couple ? newSub.customer_name : authProfile.name }
+      ? {
+          ...newSub,
+          user_id: authProfile.id,
+          customer_name: newSub.is_couple ? newSub.customer_name : authProfile.name,
+        }
       : newSub;
     setSubscriptions((prev) => [ownedSub, ...prev]);
   };
@@ -214,10 +352,109 @@ export default function App() {
 
   const handleAddOutsideLog = (log: OutsideMacroLog) => {
     setOutsideLogs((prev) => [log, ...prev]);
+    if (authReady && authProfile?.id && auth.currentUser) {
+      saveMacroLogToFirestore(authProfile.id, log).catch(() => {});
+    }
   };
 
   const handleDeleteOutsideLog = (id: string) => {
     setOutsideLogs((prev) => prev.filter((l) => l.id !== id));
+    if (authReady && authProfile?.id && auth.currentUser) {
+      deleteMacroLogFromFirestore(authProfile.id, id).catch(() => {});
+    }
+  };
+
+  const handleUpdatePricingConfig = (cfg: DynamicPricingConfig) => {
+    setPricingConfig(cfg);
+    if (isCurrentUserAdmin()) {
+      savePublicPricingToFirestore({
+        cutMonthly: cfg.cutMonthly,
+        leanMonthly: cfg.leanMonthly,
+        bulkMonthly: cfg.bulkMonthly,
+        coupleCutCut: cfg.coupleCutCut,
+        coupleCutLean: cfg.coupleCutLean,
+        coupleLeanBulk: cfg.coupleLeanBulk,
+        cutoffTime: cfg.cutoffTime,
+        cycleDays: cfg.cycleDays,
+      }).catch(() => {});
+    }
+  };
+
+  // Cooks Workspace handlers
+  const handleUpdateInventoryQty = (id: string, delta: number) => {
+    setInventory((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextQty = Math.max(0, Number((item.quantity + delta).toFixed(2)));
+        const updated = {
+          ...item,
+          quantity: nextQty,
+          lastRestocked: delta > 0 ? 'Today' : item.lastRestocked,
+        };
+        if (isCurrentUserAdmin()) {
+          saveInventoryItemToFirestore(updated).catch(() => {});
+        }
+        return updated;
+      })
+    );
+  };
+
+  const handleAddInventoryItem = (item: InventoryItem) => {
+    setInventory((prev) => [item, ...prev]);
+    if (isCurrentUserAdmin()) {
+      saveInventoryItemToFirestore(item).catch(() => {});
+    }
+  };
+
+  const handleToggleSop = (id: string) => {
+    setSops((prev) =>
+      prev.map((step) => (step.id === id ? { ...step, completed: !step.completed } : step))
+    );
+  };
+
+  const handleResetSops = () => {
+    setSops((prev) => prev.map((step) => ({ ...step, completed: false })));
+  };
+
+  const handleAddIssue = (issue: KitchenIssue) => {
+    setIssues((prev) => [issue, ...prev]);
+    if (isCurrentUserAdmin()) {
+      createKitchenIssueInFirestore(issue).catch(() => {});
+    }
+  };
+
+  const handleCycleIssueStatus = (id: string) => {
+    const nextMap: Record<IssueStatus, IssueStatus> = {
+      Open: 'In Progress',
+      'In Progress': 'Resolved',
+      Resolved: 'Open',
+    };
+    setIssues((prev) =>
+      prev.map((iss) => {
+        if (iss.id !== id) return iss;
+        const nextStatus = nextMap[iss.status];
+        if (isCurrentUserAdmin()) {
+          updateKitchenIssueStatusInFirestore(id, nextStatus).catch(() => {});
+        }
+        return { ...iss, status: nextStatus };
+      })
+    );
+  };
+
+  const handleDeleteIssue = (id: string) => {
+    setIssues((prev) => prev.filter((iss) => iss.id !== id));
+    if (isCurrentUserAdmin()) {
+      deleteKitchenIssueInFirestore(id).catch(() => {});
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutFirebase();
+    } catch {
+      // Ignore
+    }
+    setAuthProfile(null);
   };
 
   const handleExportData = () => {
@@ -239,7 +476,14 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleDeleteAccountData = () => {
+  const handleDeleteAccountData = async () => {
+    if (auth.currentUser) {
+      try {
+        await deleteUserAccountAndFirestoreData(auth.currentUser.uid);
+      } catch (err) {
+        console.warn('Account deletion warning:', err);
+      }
+    }
     setAuthProfile(null);
     setPreferences(DEFAULT_PREFERENCES);
     setOutsideLogs([]);
@@ -258,12 +502,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const openOperator = (tab: OperatorTab) => {
-    setOperatorTab(tab);
-    setSurface('operator');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
   const openLegal = (tab: LegalTab) => {
     setLegalState({ open: true, tab });
   };
@@ -278,7 +516,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F6F7F9] text-slate-900 flex flex-col">
-      {/* Clean Consumer Top Bar (or Operator Bar when in Operator Portal) */}
+      {/* Clean Consumer Top Header (or Backend Switcher when in Owner / Cooks view) */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
           <button
@@ -313,23 +551,23 @@ export default function App() {
             <div className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-slate-100">
               <button
                 type="button"
-                onClick={() => setOperatorTab('gym_partner')}
+                onClick={() => setSurface('owner')}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                  operatorTab === 'gym_partner' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <Dumbbell className="h-3.5 w-3.5 text-emerald-600" />
-                Gym Partners
-              </button>
-              <button
-                type="button"
-                onClick={() => setOperatorTab('admin')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
-                  operatorTab === 'admin' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  surface === 'owner' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <ChefHat className="h-3.5 w-3.5 text-emerald-600" />
-                Kitchen &amp; Labels
+                Owner Console
+              </button>
+              <button
+                type="button"
+                onClick={() => setSurface('cooks')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                  surface === 'cooks' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Flame className="h-3.5 w-3.5 text-amber-600" />
+                Cooks Tab
               </button>
             </div>
           )}
@@ -344,9 +582,18 @@ export default function App() {
                     onClick={() => setCustomerTab('profile')}
                     className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 hover:bg-slate-50 transition whitespace-nowrap cursor-pointer min-h-[38px]"
                   >
-                    <span className="h-6 w-6 rounded-md bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
-                      {authProfile.name.slice(0, 2).toUpperCase()}
-                    </span>
+                    {authProfile.picture ? (
+                      <img
+                        src={authProfile.picture}
+                        alt={authProfile.name}
+                        referrerPolicy="no-referrer"
+                        className="h-6 w-6 rounded-md object-cover shrink-0"
+                      />
+                    ) : (
+                      <span className="h-6 w-6 rounded-md bg-slate-900 text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {authProfile.name.slice(0, 2).toUpperCase()}
+                      </span>
+                    )}
                     <span className="hidden sm:inline">{authProfile.name.split(' ')[0]}</span>
                   </button>
                 ) : (
@@ -373,29 +620,29 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Operator Tab Switcher (only shown inside Operator Portal) */}
-      {surface === 'operator' && (
+      {/* Mobile Backend Tab Switcher (only inside Owner / Cooks views) */}
+      {surface !== 'customer' && (
         <div className="md:hidden max-w-7xl w-full mx-auto px-4 pt-4">
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-200/80">
             <button
               type="button"
-              onClick={() => setOperatorTab('gym_partner')}
+              onClick={() => setSurface('owner')}
               className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold cursor-pointer ${
-                operatorTab === 'gym_partner' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              <Dumbbell className="h-3.5 w-3.5 text-emerald-600" />
-              Gym Partners
-            </button>
-            <button
-              type="button"
-              onClick={() => setOperatorTab('admin')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold cursor-pointer ${
-                operatorTab === 'admin' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                surface === 'owner' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
             >
               <ChefHat className="h-3.5 w-3.5 text-emerald-600" />
-              Kitchen &amp; Labels
+              Owner Console
+            </button>
+            <button
+              type="button"
+              onClick={() => setSurface('cooks')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-bold cursor-pointer ${
+                surface === 'cooks' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5 text-amber-600" />
+              Cooks Tab
             </button>
           </div>
         </div>
@@ -410,6 +657,7 @@ export default function App() {
         {surface === 'customer' && customerTab === 'home' && (
           <SavingsSlider
             selectedTier={selectedTier}
+            pricingConfig={pricingConfig}
             onStartOnboarding={() => openPlans('single')}
             onExploreMenu={() => setCustomerTab('menu')}
             onOpenCoupleBuilder={() => openPlans('couple')}
@@ -421,7 +669,8 @@ export default function App() {
             key={planBuilderInitialMode}
             referrals={referrals}
             selectedTier={selectedTier}
-            onSelectTier={setSelectedTier}
+            pricingConfig={pricingConfig}
+            onSelectTier={handleSelectTier}
             initialMode={planBuilderInitialMode}
             onCreateSubscription={handleCreateSubscription}
             onGoToMenu={() => setCustomerTab('menu')}
@@ -455,36 +704,63 @@ export default function App() {
             subscription={demoCustomerSub}
             preferences={preferences}
             onOpenSignIn={() => setSignInOpen(true)}
-            onSignOut={() => setAuthProfile(null)}
+            onSignOut={handleSignOut}
             onUpdateSubscriptionAddress={handleUpdateSubscriptionAddress}
             onTogglePauseTomorrow={handleTogglePauseTomorrow}
-            onUpdatePreferences={setPreferences}
+            onUpdatePreferences={handleUpdatePreferences}
             onOpenPlans={openPlans}
             onOpenLegal={openLegal}
             onExportData={handleExportData}
             onDeleteAccountData={handleDeleteAccountData}
-            onOpenOperatorPortal={() => openOperator('gym_partner')}
+            onOpenOperatorPortal={() => setSurface('owner')}
           />
         )}
 
-        {surface === 'operator' && operatorTab === 'gym_partner' && (
-          <GymPartnerDashboard partners={partners} subscriptions={subscriptions} />
-        )}
-
-        {surface === 'operator' && operatorTab === 'admin' && (
-          <KitchenAdminDashboard
+        {surface === 'owner' && (
+          <OwnerConsole
+            pricingConfig={pricingConfig}
+            onUpdatePricingConfig={handleUpdatePricingConfig}
             subscriptions={subscriptions}
             meals={meals}
             votes={votes}
+            partners={partners}
+            inventory={inventory}
+            sops={sops}
+            issues={issues}
             onToggleDelivered={handleToggleDelivered}
             onToggleBagCollected={handleToggleBagCollected}
             onToggleLockMeal={handleToggleLockMeal}
             onShuffleNextWeek={handleShuffleNextWeek}
+            onUpdateInventoryQty={handleUpdateInventoryQty}
+            onAddInventoryItem={handleAddInventoryItem}
+            onToggleSop={handleToggleSop}
+            onResetSops={handleResetSops}
+            onAddIssue={handleAddIssue}
+            onCycleIssueStatus={handleCycleIssueStatus}
+            onDeleteIssue={handleDeleteIssue}
+            isAdminCloud={isAdminCloud}
+            onOpenSignIn={() => setSignInOpen(true)}
+          />
+        )}
+
+        {surface === 'cooks' && (
+          <CooksWorkspace
+            inventory={inventory}
+            sops={sops}
+            issues={issues}
+            onUpdateInventoryQty={handleUpdateInventoryQty}
+            onAddInventoryItem={handleAddInventoryItem}
+            onToggleSop={handleToggleSop}
+            onResetSops={handleResetSops}
+            onAddIssue={handleAddIssue}
+            onCycleIssueStatus={handleCycleIssueStatus}
+            onDeleteIssue={handleDeleteIssue}
+            cloudSynced={isAdminCloud}
           />
         )}
       </main>
 
-      {/* Consumer Footer with Privacy, Terms, Play Store & Separate Operator Access */}
+      {/* Consumer Footer — Gym Partner tab completely removed from main display */}
       <footer
         className={`border-t border-slate-200 bg-white mt-auto ${
           surface === 'customer' ? 'pb-20 md:pb-0' : ''
@@ -520,23 +796,29 @@ export default function App() {
             <span aria-hidden="true" className="hidden sm:inline text-slate-300">|</span>
             <button
               type="button"
-              onClick={() => openOperator('gym_partner')}
+              onClick={() => {
+                setSurface('owner');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               className="font-semibold text-slate-700 hover:text-emerald-700 cursor-pointer whitespace-nowrap"
             >
-              Gym Partner Portal
+              Owner Console
             </button>
             <button
               type="button"
-              onClick={() => openOperator('admin')}
-              className="font-semibold text-slate-700 hover:text-emerald-700 cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                setSurface('cooks');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="font-semibold text-slate-700 hover:text-amber-700 cursor-pointer whitespace-nowrap"
             >
-              Kitchen Console
+              Cooks Tab
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Mobile Bottom Tab Navigation (5 Customer Tabs) */}
+      {/* Mobile Bottom Tab Navigation (Customer Tabs Only) */}
       {surface === 'customer' && (
         <nav
           aria-label="Mobile customer navigation"

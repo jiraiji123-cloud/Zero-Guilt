@@ -211,3 +211,76 @@ export interface UserPreferences {
   delivery_instructions: string;
 }
 
+export type AiModelId = 'gemini-helium' | 'gemini-4-neon' | 'gemini-3.5-flash-lite';
+export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
+export interface OwnerAiConfig {
+  model: AiModelId;
+  thinkingLevel: AiThinkingLevel;
+  aiEnabled: boolean;
+  macroCalcEnabled: boolean;
+  photoLogEnabled: boolean;
+  feePerMacroCalcInr: number;
+  feePerPhotoLogInr: number;
+  monthlyBudgetInr: number;
+  macroCallsCount: number;
+  photoCallsCount: number;
+  totalEstimatedSpendInr: number;
+}
+
+export interface DynamicPricingConfig {
+  cutMonthly: number;
+  leanMonthly: number;
+  bulkMonthly: number;
+  cutWeekly: number;
+  leanWeekly: number;
+  bulkWeekly: number;
+  cutIntro: number;
+  leanIntro: number;
+  bulkIntro: number;
+  coupleCutCut: number;
+  coupleCutLean: number;
+  coupleLeanBulk: number;
+  cutoffTime: string;
+  cycleDays: number;
+}
+
+export type InventoryCategory = 'Protein' | 'Grains & Dal' | 'Oils & Spices' | 'Packaging';
+
+export interface InventoryItem {
+  id: string;
+  name: string;
+  category: InventoryCategory;
+  quantity: number;
+  unit: string;
+  minThreshold: number;
+  supplier: string;
+  lastRestocked: string;
+}
+
+export type KitchenStation = 'Boil & Grill' | 'Tadka & Curry' | 'Salad & Packing' | 'Equipment' | 'Supply';
+export type IssueSeverity = 'Low' | 'Medium' | 'High';
+export type IssueStatus = 'Open' | 'In Progress' | 'Resolved';
+
+export interface KitchenIssue {
+  id: string;
+  title: string;
+  station: KitchenStation;
+  severity: IssueSeverity;
+  status: IssueStatus;
+  reportedBy: string;
+  notes: string;
+  createdAtLabel: string;
+}
+
+export interface CookSopStep {
+  id: string;
+  station: string;
+  timeWindow: string;
+  title: string;
+  detail: string;
+  targetSpec: string;
+  completed: boolean;
+}
+
+

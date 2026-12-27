@@ -11,6 +11,38 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
+// Allowlisted Gemini models and thinking levels controlled by the Owner Console
+const ALLOWED_MODELS = new Set(['gemini-helium', 'gemini-4-neon', 'gemini-3.5-flash-lite']);
+const ALLOWED_THINKING = new Set(['minimal', 'low', 'medium', 'high']);
+
+interface RuntimeAiConfig {
+  model: string;
+  thinkingLevel: string;
+  aiEnabled: boolean;
+  macroCalcEnabled: boolean;
+  photoLogEnabled: boolean;
+  feePerMacroCalcInr: number;
+  feePerPhotoLogInr: number;
+  monthlyBudgetInr: number;
+  macroCallsCount: number;
+  photoCallsCount: number;
+  totalEstimatedSpendInr: number;
+}
+
+const runtimeAiConfig: RuntimeAiConfig = {
+  model: 'gemini-helium',
+  thinkingLevel: 'low',
+  aiEnabled: true,
+  macroCalcEnabled: true,
+  photoLogEnabled: true,
+  feePerMacroCalcInr: 0.45,
+  feePerPhotoLogInr: 1.25,
+  monthlyBudgetInr: 2500,
+  macroCallsCount: 42,
+  photoCallsCount: 68,
+  totalEstimatedSpendInr: 103.9,
+};
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
@@ -40,11 +72,61 @@ async function createApp() {
   app.use(express.json({ limit: '12mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'zero-guilt-api', aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+    res.json({
+      status: 'ok',
+      service: 'zero-guilt-api',
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      model: runtimeAiConfig.model,
+      aiEnabled: runtimeAiConfig.aiEnabled,
+    });
+  });
+
+  // Owner Console runtime AI parameter routes
+  app.get('/api/config/ai', (_req: Request, res: Response) => {
+    res.json(runtimeAiConfig);
+  });
+
+  app.post('/api/config/ai', (req: Request, res: Response) => {
+    const body = req.body ?? {};
+    if (typeof body.model === 'string' && ALLOWED_MODELS.has(body.model)) {
+      runtimeAiConfig.model = body.model;
+    }
+    if (typeof body.thinkingLevel === 'string' && ALLOWED_THINKING.has(body.thinkingLevel)) {
+      runtimeAiConfig.thinkingLevel = body.thinkingLevel;
+    }
+    if (typeof body.aiEnabled === 'boolean') runtimeAiConfig.aiEnabled = body.aiEnabled;
+    if (typeof body.macroCalcEnabled === 'boolean') runtimeAiConfig.macroCalcEnabled = body.macroCalcEnabled;
+    if (typeof body.photoLogEnabled === 'boolean') runtimeAiConfig.photoLogEnabled = body.photoLogEnabled;
+    if (Number.isFinite(Number(body.feePerMacroCalcInr)) && Number(body.feePerMacroCalcInr) >= 0) {
+      runtimeAiConfig.feePerMacroCalcInr = Math.min(500, Number(body.feePerMacroCalcInr));
+    }
+    if (Number.isFinite(Number(body.feePerPhotoLogInr)) && Number(body.feePerPhotoLogInr) >= 0) {
+      runtimeAiConfig.feePerPhotoLogInr = Math.min(500, Number(body.feePerPhotoLogInr));
+    }
+    if (Number.isFinite(Number(body.monthlyBudgetInr)) && Number(body.monthlyBudgetInr) >= 0) {
+      runtimeAiConfig.monthlyBudgetInr = Math.min(1000000, Number(body.monthlyBudgetInr));
+    }
+    res.json(runtimeAiConfig);
   });
 
   // 1. AI Macro Onboarding Calculator
   app.post('/api/ai/macro-calculator', async (req: Request, res: Response) => {
+    if (!runtimeAiConfig.aiEnabled || !runtimeAiConfig.macroCalcEnabled) {
+      res.status(503).json({
+        error: 'The AI Macro Calculator is temporarily paused by the kitchen owner.',
+      });
+      return;
+    }
+    if (
+      runtimeAiConfig.monthlyBudgetInr > 0 &&
+      runtimeAiConfig.totalEstimatedSpendInr >= runtimeAiConfig.monthlyBudgetInr
+    ) {
+      res.status(429).json({
+        error: 'Monthly AI API budget cap reached. Ask the owner to raise the budget in Owner Console.',
+      });
+      return;
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -74,18 +156,23 @@ User profile:
 - Diet preference: ${String(dietPreference || 'chicken_egg')}
 
 Map the recommended Zero Guilt meal plan tier strictly to one of:
-- "CUT" (~1,400–1,600 kcal | 95–110g protein | ₹10,920/mo)
-- "LEAN" (~1,800–2,000 kcal | 120–130g protein | ₹12,740/mo)
-- "BULK" (~2,300–2,600 kcal | 150–165g protein | ₹14,560/mo)
+- "CUT" (~1,400–1,600 kcal | 95–110g protein)
+- "LEAN" (~1,800–2,000 kcal | 120–130g protein)
+- "BULK" (~2,300–2,600 kcal | 150–165g protein)
 
 Keep the coaching tip short, practical, and Indian-context specific (max 2 sentences).`;
 
     try {
+      const safeThinking =
+        runtimeAiConfig.model === 'gemini-4-neon' && runtimeAiConfig.thinkingLevel === 'minimal'
+          ? 'low'
+          : (runtimeAiConfig.thinkingLevel as 'minimal' | 'low' | 'medium' | 'high');
+
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: runtimeAiConfig.model,
         input: prompt,
         system_instruction: 'You are a certified Indian sports nutritionist for Zero Guilt Meal Prep. Return exact realistic numbers adhering to the JSON schema.',
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: safeThinking },
         store: false,
         response_format: {
           type: 'text',
@@ -114,6 +201,11 @@ Keep the coaching tip short, practical, and Indian-context specific (max 2 sente
         return;
       }
 
+      runtimeAiConfig.macroCallsCount += 1;
+      runtimeAiConfig.totalEstimatedSpendInr = Number(
+        (runtimeAiConfig.totalEstimatedSpendInr + runtimeAiConfig.feePerMacroCalcInr).toFixed(2)
+      );
+
       const parsed = JSON.parse(raw);
       const tier = String(parsed.recommendedTier || '').toUpperCase();
       parsed.recommendedTier = tier === 'BULK' ? 'BULK' : tier === 'LEAN' ? 'LEAN' : 'CUT';
@@ -126,6 +218,22 @@ Keep the coaching tip short, practical, and Indian-context specific (max 2 sente
 
   // 2. Meal Photo Macro Logger (Multimodal)
   app.post('/api/ai/meal-photo-log', async (req: Request, res: Response) => {
+    if (!runtimeAiConfig.aiEnabled || !runtimeAiConfig.photoLogEnabled) {
+      res.status(503).json({
+        error: 'The AI Photo Macro Logger is temporarily paused by the kitchen owner.',
+      });
+      return;
+    }
+    if (
+      runtimeAiConfig.monthlyBudgetInr > 0 &&
+      runtimeAiConfig.totalEstimatedSpendInr >= runtimeAiConfig.monthlyBudgetInr
+    ) {
+      res.status(429).json({
+        error: 'Monthly AI API budget cap reached. Ask the owner to raise the budget in Owner Console.',
+      });
+      return;
+    }
+
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({
@@ -149,21 +257,19 @@ ${userNote ? `User note about portion/ingredients: ${String(userNote).slice(0, 2
 Return a realistic macro estimate and a concise nutrition note for a gym-goer.`;
 
     try {
+      const safeThinking =
+        runtimeAiConfig.model === 'gemini-4-neon' && runtimeAiConfig.thinkingLevel === 'minimal'
+          ? 'low'
+          : (runtimeAiConfig.thinkingLevel as 'minimal' | 'low' | 'medium' | 'high');
+
       const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
+        model: runtimeAiConfig.model,
         input: [
-          {
-            type: 'image',
-            mime_type: safeMime,
-            data: cleanedData,
-          },
-          {
-            type: 'text',
-            text: promptText,
-          },
+          { type: 'image', mime_type: safeMime, data: cleanedData },
+          { type: 'text', text: promptText },
         ],
         system_instruction: 'You are an expert Indian food & fitness macro estimator. Be honest and realistic about hidden restaurant oils, butter, and starch.',
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: safeThinking },
         store: false,
         response_format: {
           type: 'text',
@@ -190,6 +296,11 @@ Return a realistic macro estimate and a concise nutrition note for a gym-goer.`;
         res.status(502).json({ error: 'Gemini returned an empty estimate. Try a clearer photo.' });
         return;
       }
+
+      runtimeAiConfig.photoCallsCount += 1;
+      runtimeAiConfig.totalEstimatedSpendInr = Number(
+        (runtimeAiConfig.totalEstimatedSpendInr + runtimeAiConfig.feePerPhotoLogInr).toFixed(2)
+      );
 
       res.json(JSON.parse(raw));
     } catch (err) {
