@@ -1,0 +1,6 @@
+{
+  "name": "Zero Guilt",
+  "description": "Zero Guilt. Zero Cooking. Full-Day Protein. AI-powered daily high-protein Indian meal prep delivered across Tricity (Zirakpur, Mohali, Chandigarh).",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
